@@ -1,0 +1,344 @@
+---
+title: "MCP Server"
+description: "Connect an AI agent to Rabbithole campaigns: find campaigns, read rewards, and build deposit, withdraw, and claim transactions"
+---
+
+Rabbithole runs a public [Model Context Protocol](https://modelcontextprotocol.io) server. An AI agent connected to it can find campaigns, read a wallet's rewards and token balances, and build the unsigned transactions that **deposit** into a campaign (swapping or bridging from whatever token the wallet holds), **withdraw** from it, or **claim** its rewards.
+
+The server never holds keys and never signs or sends anything. The agent builds the transactions, and you, or a wallet the agent controls, sign and send them. See [Agent Builds, You Sign](#agent-builds-you-sign).
+
+<Note>
+  Every tool is described in full on the [MCP Tool Reference](/developers/mcp/tools). The server also sends its conventions to the client as MCP `instructions`, so an agent needs nothing from these pages to use it.
+</Note>
+
+## Connect
+
+The server lives at `https://mcp.rabbithole.gg/mcp`. It needs no API key, and any MCP client that supports remote (Streamable HTTP) servers can connect.
+
+<CodeGroup>
+```bash title="Claude Code"
+claude mcp add --transport http rabbithole https://mcp.rabbithole.gg/mcp
+```
+
+```bash title="Codex CLI"
+codex mcp add rabbithole --url https://mcp.rabbithole.gg/mcp
+codex mcp list
+```
+
+```json title="Cursor (mcp.json)"
+{ "mcpServers": { "rabbithole": { "type": "http", "url": "https://mcp.rabbithole.gg/mcp" } } }
+```
+
+```json title="Claude Desktop (mcp-remote)"
+{
+  "mcpServers": {
+    "rabbithole": { "command": "npx", "args": ["-y", "mcp-remote", "https://mcp.rabbithole.gg/mcp"] }
+  }
+}
+```
+</CodeGroup>
+
+- **Codex desktop app:** open **Settings → MCP servers → Add server**, name the server `rabbithole`, choose **Streamable HTTP**, and enter `https://mcp.rabbithole.gg/mcp`. Save and select **Restart**, then type `/mcp` in the composer to check that it connected.
+- **Claude.ai and Claude Desktop:** add it as a custom connector (**Customize → Connectors → Add custom connector**) with the same URL.
+- **Grok Bot:** add the URL as a custom remote MCP connector. See [Using With Grok Bot](#using-with-grok-bot).
+
+To check the connection, ask the agent to list five active Rabbithole campaigns.
+
+**A wallet to send with.** The server only builds transactions, so the agent also needs a way to send them. [Coinbase Wallet MCP](#using-with-coinbase-wallet-mcp) sends them after you approve each batch in Coinbase Wallet; the [send script](#the-send-script) sends them from a key you control.
+
+### Raw JSON-RPC
+
+The transport is stateless Streamable HTTP: `POST` only, no session header. Every request needs `Content-Type: application/json` and an `Accept` header listing both `application/json` and `text/event-stream`. A response may come back as a single SSE event (`data: ...`) instead of bare JSON.
+
+```bash
+URL=https://mcp.rabbithole.gg/mcp
+H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+
+curl -sS "$URL" "${H[@]}" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+  "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+
+curl -sS "$URL" "${H[@]}" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+  "name":"list_campaigns","arguments":{"limit":5}}}'
+```
+
+`tools/list` works the same way.
+
+## Agent Builds, You Sign
+
+Agents should not hold a key to a wallet with real funds, so the usual setup splits the work:
+
+<Steps>
+  <Step title="You ask the agent">
+    Give it your wallet address, never your key.
+  </Step>
+  <Step title="The agent calls the tools">
+    It hands you the `build_deposit`, `build_withdraw`, or `build_claim` result as JSON, together with what it will do: the campaign, the amount, and each transaction's `description`.
+  </Step>
+  <Step title="You send it">
+    Save the JSON as `result.json` and send it with the [send script](#the-send-script) or your wallet.
+  </Step>
+  <Step title="The agent confirms">
+    Tell the agent you are done (or paste the transaction hashes). It checks each one with `get_transaction_status`, then confirms the new position or the claimed rewards with `get_campaign` or `get_user_rewards`.
+  </Step>
+</Steps>
+
+The indexer trails the chain, so a position that is not there right after a confirmed transaction is usually lag, not failure. Only positions that earn are counted, so a deposit that has not started earning shows only once it does.
+
+An agent with its own wallet (a test key it reads from a file, or a wallet service such as Coinbase CDP, Privy, Safe, or Turnkey) sends the transactions itself; see [Safer Signing](#safer-signing). An agent connected to [Coinbase Wallet MCP](#using-with-coinbase-wallet-mcp) sends them through it, and you approve each batch in Coinbase Wallet instead of running a script.
+
+Nothing in the examples below depends on a particular agent: any client connected to the server calls the same tools and gets the same JSON. With an agent that cannot run commands, you run the script yourself on the result it gives you.
+
+### Example: Deposit
+
+> Deposit 1 USDC from 0xb070…fe5f into the best active Base campaign that takes USDC. Give me the transactions to send.
+
+1. `list_campaigns` with `{"chainId": 8453, "userAddress": "0xb070…fe5f"}` lists active campaigns the wallet is eligible for. The agent keeps the ones with `forwarderSupported: true` and USDC in `depositTokens`, compares `boostApyPercent` (the campaign's reward yield) on top of `protocolApyPercent` (the vault's own yield), and checks `modes` for rules such as `minBalance` or `cliff`.
+2. `get_wallet_balances` confirms the wallet holds USDC on the target's chain (`target.chainId`). If it only held ETH on Arbitrum, the same deposit would bridge in; see [Paying With Another Token or Chain](/developers/mcp/tools#paying-with-another-token-or-chain).
+3. `quote_deposit` with `{"campaignId": "8453:116", "amountDecimal": "1"}` prices the deposit before anything is built. For a direct deposit it reports `flow: "direct"` and `effectiveCostPct: 0`; for a swap or bridge it shows what the route costs. The agent shows this, and any `warnings`, to you.
+4. `build_deposit` with `{"campaignId": "8453:116", "sender": "0xb070…fe5f", "amountDecimal": "1"}` returns, shortened:
+
+   ```json
+   {
+     "id": { "chainId": 8453, "campaignIndex": 116 },
+     "sender": "0xb070…fe5f",
+     "amount": "1000000",
+     "amountFormatted": "1",
+     "inputToken": { "address": "0x8335…2913", "symbol": "USDC", "decimals": 6 },
+     "flow": "direct",
+     "settlement": "immediate",
+     "warnings": [],
+     "transactions": [
+       { "chainId": 8453, "to": "0x8335…2913", "data": "0x095ea7b3…", "value": "0",
+         "gasEstimate": "70000", "description": "Approve USDC spending" },
+       { "chainId": 8453, "to": "0x7a33…bb93", "data": "0x7ad3bc4c…", "value": "0",
+         "gasEstimate": "700000", "description": "Deposit USDC into Morpho Gauntlet vault" }
+     ]
+   }
+   ```
+
+5. **You send** both transactions in order: `node --env-file=.env send-txs.mjs result.json`.
+6. `get_transaction_status` with the deposit's `chainId` and `txHash` (plus `address` and `campaignId`) reports the receipt, any bridge fill, and whether the indexer shows the position yet. `get_campaign` with `userAddress` shows the new `userPosition.balance`, usually within a few minutes.
+
+Every deposit `build_deposit` builds goes through the [Rabbithole Forwarder](/developers/guides/forwarder-deposits), so it earns in campaigns that require Forwarder deposits as well as in those that do not.
+
+### Example: Withdraw
+
+> Take everything out of Morpho Gauntlet USDC Prime (campaign 8453:116) for 0xb070…fe5f.
+
+1. `get_campaign` with `{"campaignId": "8453:116", "userAddress": "0xb070…fe5f"}` shows the wallet's `userPosition.balance`.
+2. `build_withdraw` with `{"campaignId": "8453:116", "address": "0xb070…fe5f", "amount": "max"}` returns one redeem transaction on the target's chain.
+3. **You send** it. The underlying token lands in `receiver` (the wallet by default).
+
+`amount` is a raw base-unit string or `"max"`. For ERC-4626 vaults it counts **shares**, not the underlying asset; `"max"` avoids the conversion, and `amountUnit` in the result says which unit an explicit amount is in.
+
+<Note>
+  Withdrawing shrinks the position from then on, and a full exit stops it earning. Rewards already earned are kept and become claimable once a later merkle root includes them. The exception is a campaign with a [cliff](/campaigns/campaign-modes): a withdraw that breaks the cliff forfeits that position's accumulated rewards.
+</Note>
+
+`build_withdraw` covers same-chain exits from ERC-4626 vaults, Compound v2 and v3, Aave v3, and staked-token targets. Exit Ledger markets (Aave v4, Morpho Blue), async ERC-7540 vaults, and LP positions with the protocol itself.
+
+### Example: Claim
+
+> Claim my Rabbithole rewards for 0xb070…fe5f.
+
+1. `get_user_rewards` with `{"address": "0xb070…fe5f"}` lists the wallet's campaigns. A nonzero `claimableNow` is what `build_claim` can claim now; `accruedPending` is earned but waiting for the next merkle root, and `claimability` says when that root is expected. See [Claimable Now and Pending](/developers/mcp/tools#claimable-now-and-pending).
+2. `build_claim` with `{"address": "0xb070…fe5f"}` returns one transaction per reward chain, plus what each claim pays. By default it covers listed campaigns; name an unlisted one in `campaignIds` to claim it.
+
+   ```json
+   {
+     "address": "0xb070…fe5f",
+     "transactions": [
+       { "chainId": 8453, "to": "0x81d1…54d0", "data": "0x2e7ba6ef…", "value": "0",
+         "gasEstimate": "360000",
+         "description": "Claim rewards from campaign 8453:116 for 0xb070…fe5f" }
+     ],
+     "claims": [
+       { "id": { "chainId": 8453, "campaignIndex": 116 },
+         "rewardToken": { "address": "0x8335…2913", "symbol": "USDC", "decimals": 6 },
+         "claimable": "119", "cumulativeAmount": "1214", "campaignEnded": false }
+     ],
+     "skipped": []
+   }
+   ```
+
+3. **You send** it. Rewards always go to `address`, whoever sends the transaction, so any wallet with gas on that chain can send it.
+4. `get_user_rewards` again: `claimable` drops once the indexer has seen the claim.
+
+<Warning>
+  A proof is valid only until the next merkle root is published. Build right before sending rather than reusing an old result.
+</Warning>
+
+## The Send Script
+
+One script sends any build result. It simulates each transaction before sending it, so a revert stops the script before it spends gas, and it waits for each transaction to succeed before sending the next. It needs Node.js 20 or later. In an empty folder:
+
+```bash
+npm init -y && npm i viem
+```
+
+**Put the key in `.env` without it touching shell history.** Run this, paste the private key (`0x` and 64 hex characters) at the hidden prompt, and press Enter:
+
+```bash
+read -rs KEY && printf 'PRIVATE_KEY=%s\n' "$KEY" > .env && chmod 600 .env && unset KEY
+```
+
+Or make a brand-new test wallet, which writes the key to `.env` and prints only the address to fund:
+
+```bash
+node -e 'const v=require("viem/accounts");const k=v.generatePrivateKey();console.log(v.privateKeyToAccount(k).address);require("fs").writeFileSync(".env","PRIVATE_KEY="+k+"\n",{mode:0o600})'
+```
+
+<Warning>
+  Use a wallet funded with only what the test needs, never one that holds real funds, and keep `.env` out of git.
+</Warning>
+
+To use your own RPC instead of the chain's public one, add `RPC_URL_<chainId>=<url>` lines to `.env`, for example `RPC_URL_8453=…` for Base.
+
+**Create `send-txs.mjs`** in the same folder:
+
+```js title="send-txs.mjs"
+// Sends the transactions of a Rabbithole build_deposit, build_withdraw or build_claim result,
+// in order, simulating each first and waiting for it to succeed.
+// Usage: node --env-file=.env send-txs.mjs result.json
+import { readFileSync } from "node:fs";
+import { createWalletClient, http, publicActions } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { arbitrum, base, mainnet, optimism, polygon, robinhood, worldchain } from "viem/chains";
+
+// Explicit, because viem can export several chains with the same id.
+const CHAINS = {
+  1: mainnet, 10: optimism, 137: polygon, 480: worldchain,
+  4663: robinhood, 8453: base, 42161: arbitrum,
+};
+
+const build = JSON.parse(readFileSync(process.argv[2] ?? "result.json", "utf8"));
+const account = privateKeyToAccount(process.env.PRIVATE_KEY);
+// A deposit must come from its sender; a claim can be sent by any wallet.
+if (build.sender && account.address.toLowerCase() !== build.sender.toLowerCase()) {
+  throw new Error(`PRIVATE_KEY is for ${account.address}, but the deposit is built for ${build.sender}`);
+}
+
+const clients = new Map();
+function clientFor(chainId) {
+  if (!clients.has(chainId)) {
+    const chain = CHAINS[chainId];
+    if (!chain) throw new Error(`Unsupported chain ${chainId}`);
+    // RPC_URL_<chainId> in .env, else the chain's public RPC
+    const transport = http(process.env[`RPC_URL_${chainId}`]);
+    clients.set(chainId, createWalletClient({ account, chain, transport }).extend(publicActions));
+  }
+  return clients.get(chainId);
+}
+
+for (const tx of build.transactions) {
+  const client = clientFor(tx.chainId);
+  // gasEstimate is the gas limit: the node's own estimate has no headroom.
+  const request = { to: tx.to, data: tx.data, value: BigInt(tx.value), gas: BigInt(tx.gasEstimate) };
+  console.log(`[chain ${tx.chainId}] ${tx.description}`);
+  await client.call({ account, ...request }); // a revert stops here, before any gas is spent
+  const hash = await client.sendTransaction(request);
+  const receipt = await client.waitForTransactionReceipt({ hash });
+  console.log(`  ${hash} ${receipt.status}, gas used ${receipt.gasUsed}`);
+  if (receipt.status !== "success") process.exit(1);
+}
+```
+
+**Run it** on the saved result:
+
+```bash
+node --env-file=.env send-txs.mjs result.json
+```
+
+The script sends each transaction with its `gasEstimate` as the gas limit. Do not let the wallet or node estimate gas instead: an estimate is cut close to the gas the call uses, and a Morpho vault deposit sent with one can run out of gas and revert with a misleading `AllCapsReached` error. Gas the transaction does not use is not charged.
+
+**Other ways to send.** A wallet service or smart wallet sends the same `to`, `data`, and `value` entries in the same order, on each entry's `chainId`, with `gasEstimate` as the gas limit where it takes one. A wallet that supports EIP-5792 `wallet_sendCalls` can send one chain's entries as a single atomic batch. With Foundry, loop over the entries with `cast send <to> <data> --value <value> --gas-limit <gasEstimate>`, stopping at the first failed receipt.
+
+## Safer Signing
+
+Every tool returns unsigned transactions, and the key stays with whatever sends them. If that is an agent:
+
+- **A raw key**, as the send script uses, belongs only in a dedicated hot wallet holding a small balance you can afford to lose. Keep it in a masked secret, an environment variable, or `.env`, never in a chat, prompt, log, or repository.
+- **Better, where you have one:** a wallet service (Coinbase CDP, Privy, Safe, Turnkey) that signs through an API with its own policies; a wallet MCP server that signs without the key entering the agent's context, such as [Coinbase Wallet MCP](#using-with-coinbase-wallet-mcp); or a smart account session key (ERC-4337, or an EOA upgraded with EIP-7702) limited in spend, allowed contracts, and lifetime.
+- **Either way**, have the agent show you the campaign, the amount, and each transaction's `description`, and wait for your yes before it sends.
+- **To keep an agent from sending at all**, do not give it a key, or tell it to build and simulate only and stop before signing.
+
+## Using With Coinbase Wallet MCP
+
+[Coinbase Wallet MCP](https://docs.cdp.coinbase.com/ai-agents/coinbase-for-agents/wallet-mcp) connects an agent to your Coinbase Wallet. Its `send_calls` tool sends a batch of raw calls as one atomic transaction, and nothing goes out until you approve the batch in Coinbase Wallet. With both servers connected, the agent builds with Rabbithole's tools and sends with Coinbase's, and the key never reaches the agent or the Rabbithole server.
+
+**Connect both servers.** For Claude Code:
+
+```bash
+claude mcp add --transport http rabbithole https://mcp.rabbithole.gg/mcp
+claude mcp add --transport http wallet-mcp https://wallet-mcp.coinbase.com
+```
+
+In Claude.ai or Claude Desktop, add each as a custom connector with the URL above, then approve the Wallet MCP connection in Coinbase Wallet. Codex takes `codex mcp add wallet-mcp --url https://wallet-mcp.coinbase.com/`, and Cursor an entry for `https://wallet-mcp.coinbase.com` in `mcp.json`. Coinbase's [quickstart](https://docs.cdp.coinbase.com/ai-agents/coinbase-for-agents/wallet-mcp) has the rest.
+
+**Use the wallet's address.** Ask the agent for your Coinbase Wallet address (its `get_wallets` tool) and pass it as `sender` to `build_deposit` and `address` to `build_withdraw` and `build_claim`, so the transactions are built for the wallet that holds the funds.
+
+**`callBatches`.** `build_deposit`, `build_withdraw`, and `build_claim` return, beside `transactions`, the same transactions grouped for a batch-sending wallet:
+
+```json
+"callBatches": [
+  { "chainId": 8453, "coinbaseWalletChain": "base",
+    "calls": [
+      { "to": "0x8335…2913", "data": "0x095ea7b3…", "value": "0x0" },
+      { "to": "0x7a33…bb93", "data": "0x7ad3bc4c…", "value": "0x0" }
+    ] }
+]
+```
+
+Each run of consecutive transactions on one chain is one batch, in order, so an approval travels with the deposit it funds. `value` is wei as hex, and `coinbaseWalletChain` is the network name `send_calls` wants (`ethereum`, `base`, `arbitrum`, `optimism`, `polygon`, and so on). It is `null` on a chain Coinbase Wallet MCP does not send on, such as World Chain: send those transactions another way.
+
+The agent calls `send_calls` once per batch, shows you the `approvalUrl` it returns so you can approve the batch, and polls `get_request_status` until the batch is confirmed before sending the next one. The server's MCP instructions tell it to.
+
+> Deposit 5 USDC from my Coinbase Wallet into the best active Base campaign that takes USDC. Show me the quote first, then send it through Wallet MCP.
+
+<Note>
+  Coinbase Wallet is a smart wallet: the address that deposits and earns is the wallet's own contract address. [Referral binds](/developers/guides/referrals) check an EOA's EIP-712 signature, so they do not accept one from it.
+</Note>
+
+## Using With Grok Bot
+
+Grok Bot connects as a custom remote MCP connector and calls the same tools as any other client. It differs in who sends the transactions:
+
+| | Claude Code | Grok Bot |
+| --- | --- | --- |
+| Builds unsigned transactions with the tools | Yes | Yes |
+| Signs and broadcasts them | No: you send the result with the [send script](#the-send-script) or your wallet | Yes, when it has a private key (`TBI_WALLET_PRIVATE_KEY`); without one it hands you the result |
+| Where the key lives | With you (`PRIVATE_KEY` in the send script's `.env`) | In a secret or environment variable on the bot's side |
+
+**Connect.** In Grok Bot, add a custom remote MCP connector with the URL `https://mcp.rabbithole.gg/mcp` (Streamable HTTP, no API key or auth header). Follow Grok Bot's own documentation for where custom connectors live in its settings.
+
+**Letting it sign.** Give Grok Bot the private key of a wallet as a masked secret or environment variable named `TBI_WALLET_PRIVATE_KEY`. It then signs each transaction the tools return and sends it on that transaction's `chainId`, in order. The key's address is the wallet that pays: pass it as `sender` to `build_deposit` and as the wallet to `build_withdraw`. A claim can be sent from any wallet, but the rewards always go to the `address` the claim was built for.
+
+<Warning>
+  Use a dedicated hot wallet holding only what the task needs, never paste the key into the chat, and have the bot show you the campaign, amount, `flow`, any route fee and `minOutput`, and each transaction's `description` before it signs. For a wallet with real funds, send the transactions yourself.
+</Warning>
+
+**Example prompts:**
+
+> List the active campaigns 0xb070…fe5f is eligible for, with the reward APY, what I would deposit, and when each one ends.
+
+> Build a 1 USDC deposit from 0xb070…fe5f into campaign 8453:116 and simulate it, but do not sign or send anything. Give me the result JSON.
+
+> Quote bridging 1 USDC from Base into campaign 42161:13, with the bridge fee, price impact, and minimum deposited amount. Wait for my confirmation before sending.
+
+## Troubleshooting
+
+| What you see | Why, and what to do |
+| --- | --- |
+| `build_claim` pays less than `get_user_rewards`' `claimable` | Expected: `claimable` is live accrual, while `build_claim` pays what the latest published merkle root proves. `claimableNow` is that amount and `accruedPending` the rest, claimable once a later root includes it. |
+| `accumulatedRewards` is above zero but `claimable` is `0` | Everything accrued is already claimed, or the rewards are too new to be in a published root. Read the row's `claimability` and retry after `nextExpectedAt`. See [Claimability Timing](/developers/mcp/tools#claimability-timing). |
+| `build_claim` says `NOTHING_CLAIMABLE` | Same cause, or everything is already claimed. The skipped entry carries `claimability` and says when to retry. |
+| The simulation or a transaction reverts | Ask the agent to build again and send the new result. Approvals, swap quotes, and claim proofs are all read when the result was built. |
+| A Morpho vault deposit reverts with `AllCapsReached` | Usually out of gas, not full caps: the transaction was sent with a gas limit below its `gasEstimate`. Send it again with `gasEstimate` as the gas limit. |
+| The deposit succeeded but `get_campaign` shows no balance | The indexer lags the chain, usually by a few minutes. A bridged deposit lands only after the bridge fills (`route.estimatedTimeSeconds`). |
+| `get_transaction_status` reports the bridge as `unknown` | Relay bridges can only be tracked by request id. Call again with `requestId` set to `route.requestId` from `build_deposit`. |
+| `get_transaction_status` reports the bridge as `mismatch` | The `requestId` is not this transaction's Relay request. Pass `route.requestId` from the `build_deposit` whose transaction you sent. Right after confirmation this can be Relay lag: call again once. |
+| `get_transaction_status` reports the bridge as `provider_error` | The bridge provider's status API failed. This says nothing about the deposit: call again later and do not resend. |
+| `warnings` has `INSUFFICIENT_BALANCE` | The wallet holds less than `amount` of `inputToken` on the paying chain, so the deposit will revert. |
+| `warnings` has `BUDGET_EXHAUSTED` | The campaign's reward budget is used up. A deposit earns nothing until the campaign is topped up. |
+| `warnings` has `INSUFFICIENT_POSITION` | The wallet holds less than `amount` in the target, so the withdraw will revert. Use `"max"`. |
+| `settlement` is `"async"` | The target is an ERC-7540 vault. The deposit is a request, and the position starts earning only once the vault settles it, which can take hours or days. |
