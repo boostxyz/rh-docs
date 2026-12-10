@@ -127,6 +127,13 @@
             ]
           },
           {
+            "group": "AI Agents",
+            "pages": [
+              "developers/mcp/overview",
+              "developers/mcp/tools"
+            ]
+          },
+          {
             "group": "Reference",
             "pages": [
               "developers/sdk",

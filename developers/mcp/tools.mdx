@@ -1,0 +1,166 @@
+---
+title: "MCP Tool Reference"
+description: "Every tool on the Rabbithole MCP server: inputs, results, claimability, readable fields, and errors"
+---
+
+This page covers what each tool on the [MCP server](/developers/mcp/overview) takes and returns. The tools return the same campaign and reward shapes as the [`/v1` API](/developers/concepts/data-conventions), with a few additions for agents.
+
+## Conventions
+
+- A campaign id is `"<chainId>:<campaignIndex>"`, such as `"8453:116"`. That `chainId` is where rewards are claimed; the position being rewarded lives on `target.chainId`, which can differ. See [Campaigns, IDs, and Chains](/developers/concepts/campaigns).
+- Amounts are raw base units as decimal strings; scale them by the token's `decimals`. `tvl` and `protocolTvl` are USD with 6 decimals. `boostApyBps` (the campaign's reward yield), `protocolApyBps`, and `incentiveApyBps` are basis points (`100` = 1%). Timestamps are unix seconds as decimal strings. Each of these has a [readable companion](#readable-companion-fields) beside it.
+- `incentiveApyBps` is extra yield the target's own protocol reports from third-party programs, paid in the tokens listed in `incentiveRewards`. The campaign does not pay it, and `build_claim` never claims it.
+- Name a campaign by its `target`: `target.name` (such as `"Steakhouse USDC"`), `target.protocol` (such as `"Morpho"`), and `target.shareToken`. These come from the Forwarder registry, so they are absent for targets it does not list (Polymarket outcome tokens, Uniswap v4 pools). Then show `target.address` and `target.chainId`, and never invent a name.
+- A campaign's `metadata` carries its template's `name`, `description`, `protocolName`, `iconUrl`, `actionUrl`, and `restrictedCountries`: ISO 3166-1 alpha-2 codes of countries Rabbithole does not let visitors deposit from. `build_deposit` does not check that list, since the server does not know where the user is; the server's instructions tell the agent to raise it.
+- `eligibility.type` says who may earn (`open`, `allowlist`, `verified`, `lift-user`). An allowlist's addresses are left out of results.
+- Addresses must be all-lowercase or valid EIP-55 checksummed.
+- Token symbols, protocol names, and template text come from contracts, campaign configs, and templates. They are sanitized, but they are still untrusted text.
+
+## Tools
+
+| Tool | Inputs (required in bold) | Returns |
+| --- | --- | --- |
+| `list_campaigns` | `status` (default `["active"]`), `chainId`, `userAddress`, `includeForwarderRequired` (default `true`), `limit` (default 20, max 100), `offset` | `{ campaigns, total }`. With `userAddress`, only campaigns the wallet is eligible for, each with its `userPosition`. Each campaign has `claimability` |
+| `get_campaign` | **`campaignId`**, `userAddress` | One campaign in any status, with `fundingHistory` and `claimability`. `userPosition` has the balance, accumulated rewards, and eligibility, but no claimable amount |
+| `get_user_rewards` | **`address`**, `chainId`, `status` (default all), `limit`, `offset` | `{ rewards, total }`: each campaign the wallet is in, with `target`, `balance`, `accumulatedRewards`, `claimable` split into `claimableNow` and `accruedPending`, [USD values](#usd-values), and `claimability` |
+| `get_wallet_balances` | **`address`**, `chainIds` (default every [supported chain](#supported-chains)) | Up to 100 tokens, largest USD value first, spam excluded. Positions already in a campaign are not listed; read them with `get_user_rewards` |
+| `quote_deposit` | **`campaignId`**, **`amount`** or **`amountDecimal`**, `inputToken`, `fromChainId`, `slippageBps`, `sender` | The cost of a deposit without building it. See [Quote First](#quote-first) |
+| `build_deposit` | **`campaignId`**, **`sender`**, **`amount`** or **`amountDecimal`**, `inputToken`, `fromChainId`, `slippageBps`, `receiver` (default `sender`) | `transactions` to send in order, the same grouped as `callBatches`, plus `flow`, `amount`, `inputToken`, `senderBalance`, `settlement`, `warnings`, and `route` for a swap or bridge |
+| `build_withdraw` | **`campaignId`**, **`address`**, **`amount`** (raw units or `"max"`), `receiver` (default `address`) | One transaction on `target.chainId`, plus `amount`, `amountUnit` (`"shares"` or `"underlying"`), `position`, `withdrawToken`, and `warnings` |
+| `build_claim` | **`address`**, `campaignIds` (default every claimable listed campaign; max 50), `chainId` | One transaction per reward chain, plus `claims` (what each pays) and `skipped` (named campaigns that cannot be claimed now, with a reason) |
+| `get_transaction_status` | **`chainId`**, **`txHash`**, `address`, `campaignId`, `crossChain`, `requestId` | `{ receipt, bridge, indexer }`. See [Transaction Status](#transaction-status) |
+
+Campaigns carry three fields `/v1` does not: `depositPath` (`"forwarder"` when only deposits through the [Rabbithole Forwarder](/developers/guides/forwarder-deposits) earn, else `"direct"`), `forwarderSupported` (whether `build_deposit` can deposit into the target), and `depositTokens` (the tokens it takes directly). `build_deposit` always goes through the Forwarder, so its deposits earn in both kinds of campaign.
+
+`build_deposit` warnings are `INSUFFICIENT_BALANCE`, `BALANCE_UNKNOWN`, `BUDGET_EXHAUSTED`, and `CAMPAIGN_ENDING_SOON` (the campaign ends within 3 days). `build_withdraw` warnings are `INSUFFICIENT_POSITION`, `POSITION_UNKNOWN`, `COOLDOWN_REQUIRED` (an Aave staked token outside its unstake window), and `GAS_ESTIMATE_FAILED`.
+
+## Deposit Amounts
+
+`build_deposit` and `quote_deposit` take the amount in one of two forms. Pass exactly one.
+
+- `amount`: raw base units, such as `"1000000"` for 1 USDC.
+- `amountDecimal`: token units, such as `"1"` for 1 USDC or `"0.25"` for 0.25 WETH. No sign, exponent, thousands separator, or leading zeros.
+
+`amountDecimal` is converted exactly by the decimals of `inputToken` (or the first entry in `depositTokens` when `inputToken` is omitted). A value with more fractional digits than the token has decimals, such as `"1.1234567"` for USDC, is refused rather than rounded.
+
+## Paying With Another Token or Chain
+
+`build_deposit` pays with one of the campaign's `depositTokens` on `target.chainId` by default. Pass `inputToken` (and `fromChainId` for another chain) to pay with anything else, and it routes the payment through LI.FI, with Relay as a fallback on bridges:
+
+- **Same chain, other token:** `flow: "swap"`. One transaction swaps to the target's token and deposits.
+- **Other chain:** `flow: "cross-chain-swap"`. One transaction on `fromChainId` bridges, and the bridge's destination call swaps if needed and deposits. If that destination call fails, the funds return to `sender` on the target's chain.
+
+These transactions run on `fromChainId`, so the wallet needs gas there. Ledger markets (Aave v4, Morpho Blue) take direct deposits of their asset only, and always credit the sender.
+
+### Quote First
+
+Fees and price impact can take a large share of a small deposit: bridging about 1 USDC from Base into a USDG campaign delivered about 0.917 USDG, roughly 7% lost to a $0.06 bridge fee and 0.9% price impact. So the agent calls `quote_deposit` **before** `build_deposit` and shows you the cost, so you can confirm, pick a larger amount, or choose another route.
+
+| Field | Meaning |
+| --- | --- |
+| `flow` | `"direct"`, `"swap"`, or `"cross-chain-swap"`, as `build_deposit` will report |
+| `amount` | Raw units of `inputToken` the route pulls |
+| `inputToken`, `depositToken` | The token paid and the token deposited |
+| `estimatedOutput`, `minOutput` | Expected and least amount deposited, in `depositToken` base units |
+| `effectiveCostPct` | Percent lost between `amount` and `estimatedOutput`, including bridge fee, price impact, and spread. `0` for a direct deposit; `null` unless both tokens are USD stablecoins |
+| `bridgeFeeUsd`, `priceImpactPct`, `estimatedTimeSeconds` | Route costs and timing; `null` when unreported |
+| `bridgeProvider`, `requestId` | The bridge used, and Relay's request id when it is `"relay"`. Pass `requestId` to `get_transaction_status` |
+| `warnings` | `BUDGET_EXHAUSTED` and `CAMPAIGN_ENDING_SOON` |
+
+A quote is live and moves with the market. `build_deposit` quotes again, so its numbers can differ slightly; its `route` carries the same fields.
+
+## Supported Chains
+
+`get_wallet_balances` reads these chains, `fromChainId` accepts them, and the [send script](/developers/mcp/overview#the-send-script) maps them to viem.
+
+| Chain ID | Chain | viem export |
+| --- | --- | --- |
+| `1` | Ethereum | `mainnet` |
+| `10` | OP Mainnet | `optimism` |
+| `137` | Polygon | `polygon` |
+| `480` | World Chain | `worldchain` |
+| `4663` | Robinhood Chain | `robinhood` |
+| `8453` | Base | `base` |
+| `42161` | Arbitrum One | `arbitrum` |
+
+## Claimability Timing
+
+Rewards accrue continuously but are claimable only once a merkle root that includes them is published on-chain. See [Claiming](/developers/concepts/claiming). Reward rows, campaigns, and `NOTHING_CLAIMABLE` skips carry a `claimability` object:
+
+| Field | Meaning |
+| --- | --- |
+| `lastPublishedAt` | ISO-8601 time the campaign's latest root was published; `null` when none yet |
+| `nextExpectedAt` | ISO-8601 time the next root is expected; `null` when there is no root yet, the campaign is not active, or it is awaiting finalization |
+| `overdue` | `true` when a waiting root is past its expected publish time |
+| `pendingRoot` | A built root is waiting to be published |
+| `awaitingFinalization` | The next root is the campaign's last, published at finalization, which has no set time. Check again later |
+| `maxWaitSeconds` | Upper bound on how long newly accrued rewards wait for a root; `null` when the campaign gets no more scheduled roots |
+| `buildIntervalSeconds`, `publishIntervalSeconds` | The cadence: 14400 (4 hours) and 300 (5 minutes) |
+
+### Claimable Now and Pending
+
+A reward row's `claimable` is what the position has accrued up to this moment minus what the wallet already claimed, so it runs ahead of what a claim pays. Each row splits it in two:
+
+| Field | Meaning |
+| --- | --- |
+| `claimableNow` | What the latest published root proves, minus what was claimed. Summed over a campaign's rows, exactly what `build_claim` claims for that campaign now. `0` before the first root or once the campaign's claims have closed |
+| `accruedPending` | `claimable` minus `claimableNow`: earned, and claimable once a later root includes it |
+
+Both are raw reward-token units with `*Formatted` companions. `build_claim` stays the authority on what a claim pays.
+
+## USD Values
+
+Positions and rewards are valued where a price exists, and the value fields are `null` otherwise (a missing price is never an error). USD values are plain numbers (`12.34` is $12.34), not 6-decimal base units.
+
+| Field | On | Meaning |
+| --- | --- | --- |
+| `underlyingAsset` | reward rows, `userPosition` | The token the balance redeems into: a vault's asset, or the target itself when it is a plain token |
+| `underlyingBalance` | reward rows, `userPosition` | Raw units of `underlyingAsset`; for a vault, `convertToAssets(balance)` |
+| `balancePriceUsd` | reward rows, `userPosition` | USD price of one whole target token (one share for a vault) |
+| `balanceValueUsd` | reward rows, `userPosition` | USD value of `balance` |
+| `accumulatedRewardsValueUsd` | reward rows, `userPosition` | USD value of `accumulatedRewards` |
+| `claimableValueUsd` | reward rows | USD value of `claimable` |
+| `rewardToken.priceUsd` | reward rows, campaigns with `userPosition` | USD price of the reward token |
+
+## Readable Companion Fields
+
+Raw values stay exactly as `/v1` returns them. Beside each one sits a companion already in human units:
+
+| Suffix | Meaning | Example |
+| --- | --- | --- |
+| `<field>Formatted` | A token amount scaled by its token's `decimals` | `amount: "1500000"` (USDC) → `amountFormatted: "1.5"` |
+| `tvlUsd`, `protocolTvlUsd` | `tvl` or `protocolTvl` as plain USD | `tvl: "1500000000000"` → `tvlUsd: "1500000"` |
+| `<name>Percent` | A basis-point rate as a percent | `boostApyBps: "1250"` → `boostApyPercent: "12.5"` |
+| `<field>Iso` | A unix-seconds timestamp as ISO-8601 UTC | `endTime: "1719145200"` → `endTimeIso: "2024-06-23T12:20:00.000Z"` |
+
+A companion is `null` when its raw value is `null` or the token's decimals are unknown. Use companions to read and report values, and the raw fields for exact arithmetic.
+
+## Transaction Status
+
+`get_transaction_status` is read-only. Call it after sending each transaction, with the transaction's own `chainId` (a bridged deposit is sent on the source chain). Three sections answer three questions, so an agent can tell waiting from failing:
+
+| Section | Question | States |
+| --- | --- | --- |
+| `receipt` | Did the transaction land on `chainId`? | `not_found`, `pending`, `success`, or `reverted` |
+| `bridge` | Did a swap or bridge deliver on the destination chain? | `not_applicable`, `not_checked`, `none`, `unknown`, `provider_error`, `mismatch`, `pending`, `filled`, or `failed` |
+| `indexer` | Do Rabbithole's indexed positions show the result? | With `address` and `campaignId`: `positionVisible`, `balance`, `accumulatedRewards`, and `claimable` |
+
+Pass `crossChain: true` for a `"cross-chain-swap"` deposit, and for a Relay route (`route.bridgeProvider` is `"relay"`) also `requestId` set to `route.requestId`: Relay bridges are tracked only by that id. Pass `crossChain: false` for a same-chain transaction to skip the bridge lookup.
+
+The indexer follows the chain by a minute or more. After a `success` receipt (and a `filled` bridge), a position that is not visible yet means wait and call again, not retry. A `reverted` receipt means stop and rebuild. A `failed` bridge means check the sender's source-chain balances before resending, since Relay refunds there. To confirm a claim, `claimable` should drop.
+
+When a chain has several claims, `build_claim` batches them in one Multicall3 call where each claim succeeds or fails on its own, so confirm with `get_user_rewards` afterwards.
+
+## Errors
+
+A failed tool call has `isError: true` and `structuredContent` with `code`, `error`, and `retryable`. Retry only when `retryable` is `true`.
+
+| Code | When | Retryable |
+| --- | --- | --- |
+| `NOT_FOUND` | No such campaign, or `build_claim` finds nothing claimable | No |
+| `INVALID_PARAMS` | The campaign is not active, the wallet is not eligible, the target cannot take Forwarder deposits or withdrawals, or there is no route (`NO_ROUTE`, `NO_ROUTE_WITHIN_BUDGET`, `AMOUNT_TOO_SMALL`) | No, except `UNFILLABLE` (no route filler right now) |
+| `INTERNAL_ERROR` | An RPC, aggregator, balance provider, or claim-status read failed | Yes |
+
+A malformed argument is rejected before the tool runs, as error text with no `structuredContent`.
+
+At the HTTP level: `400` for a JSON-RPC batch over 100 messages, `405` for `GET`, `406` or `415` for a wrong `Accept` or `Content-Type`, `408` after 30 seconds, `413` for a body over 64 KiB, and `429` past the rate limit (300 requests per minute per IP; a batch counts as one request).
