@@ -3,11 +3,11 @@ title: "MCP Tool Reference"
 description: "Every tool on the Rabbithole MCP server: inputs, results, claimability, readable fields, and errors"
 ---
 
-This page covers what each tool on the [MCP server](/developers/mcp/overview) takes and returns. The tools return the same campaign and reward shapes as the [`/v1` API](/developers/concepts/data-conventions), with a few additions for agents.
+This page covers what each tool on the [MCP server](/developers/mcp/overview) takes and returns. The tools return the same campaign and reward shapes as the [`/v1` API](/developers/concepts#data-conventions), with a few additions for agents.
 
 ## Conventions
 
-- A campaign id is `"<chainId>:<campaignIndex>"`, such as `"8453:116"`. That `chainId` is where rewards are claimed; the position being rewarded lives on `target.chainId`, which can differ. See [Campaigns, IDs, and Chains](/developers/concepts/campaigns).
+- A campaign id is `"<chainId>:<campaignIndex>"`, such as `"8453:116"`. That `chainId` is where rewards are claimed; the position being rewarded lives on `target.chainId`, which can differ. See [Campaigns and IDs](/developers/concepts#campaigns-and-ids).
 - Amounts are raw base units as decimal strings; scale them by the token's `decimals`. `tvl` and `protocolTvl` are USD with 6 decimals. `boostApyBps` (the campaign's reward yield), `protocolApyBps`, and `incentiveApyBps` are basis points (`100` = 1%). Timestamps are unix seconds as decimal strings. Each of these has a [readable companion](#readable-companion-fields) beside it.
 - `incentiveApyBps` is extra yield the target's own protocol reports from third-party programs, paid in the tokens listed in `incentiveRewards`. The campaign does not pay it, and `build_claim` never claims it.
 - Name a campaign by its `target`: `target.name` (such as `"Steakhouse USDC"`), `target.protocol` (such as `"Morpho"`), and `target.shareToken`. These come from the Forwarder registry, so they are absent for targets it does not list (Polymarket outcome tokens, Uniswap v4 pools). Then show `target.address` and `target.chainId`, and never invent a name.
@@ -30,7 +30,7 @@ This page covers what each tool on the [MCP server](/developers/mcp/overview) ta
 | `build_claim` | **`address`**, `campaignIds` (default every claimable listed campaign; max 50), `chainId` | One transaction per reward chain, plus `claims` (what each pays) and `skipped` (named campaigns that cannot be claimed now, with a reason) |
 | `get_transaction_status` | **`chainId`**, **`txHash`**, `address`, `campaignId`, `crossChain`, `requestId` | `{ receipt, bridge, indexer }`. See [Transaction Status](#transaction-status) |
 
-Campaigns carry three fields `/v1` does not: `depositPath` (`"forwarder"` when only deposits through the [Rabbithole Forwarder](/developers/guides/forwarder-deposits) earn, else `"direct"`), `forwarderSupported` (whether `build_deposit` can deposit into the target), and `depositTokens` (the tokens it takes directly). `build_deposit` always goes through the Forwarder, so its deposits earn in both kinds of campaign.
+Campaigns carry three fields `/v1` does not: `depositPath` (`"forwarder"` when only deposits through the [Rabbithole Forwarder](/developers/recipes/forwarder-deposits) earn, else `"direct"`), `forwarderSupported` (whether `build_deposit` can deposit into the target), and `depositTokens` (the tokens it takes directly). `build_deposit` always goes through the Forwarder, so its deposits earn in both kinds of campaign.
 
 `build_deposit` warnings are `INSUFFICIENT_BALANCE`, `BALANCE_UNKNOWN`, `BUDGET_EXHAUSTED`, and `CAMPAIGN_ENDING_SOON` (the campaign ends within 3 days). `build_withdraw` warnings are `INSUFFICIENT_POSITION`, `POSITION_UNKNOWN`, `COOLDOWN_REQUIRED` (an Aave staked token outside its unstake window), and `GAS_ESTIMATE_FAILED`.
 
@@ -85,7 +85,7 @@ A quote is live and moves with the market. `build_deposit` quotes again, so its 
 
 ## Claimability Timing
 
-Rewards accrue continuously but are claimable only once a merkle root that includes them is published on-chain. See [Claiming](/developers/concepts/claiming). Reward rows, campaigns, and `NOTHING_CLAIMABLE` skips carry a `claimability` object:
+Rewards accrue continuously but are claimable only once a merkle root that includes them is published on-chain. See [Claiming](/developers/concepts#claiming). Reward rows, campaigns, and `NOTHING_CLAIMABLE` skips carry a `claimability` object:
 
 | Field | Meaning |
 | --- | --- |
