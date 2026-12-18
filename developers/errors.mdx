@@ -27,14 +27,16 @@ Non-2xx responses always return this object:
 | --- | --- | --- | --- |
 | 400 | `INVALID_PARAMS` | A path, query, or body parameter failed validation | Read `details`; it names the offending field. Check the [API reference](/api-reference/introduction) |
 | 404 | `NOT_FOUND` | The campaign or claim proof does not exist | From `claims.get`, **this is a normal state**. See below |
-| 429 | `RATE_LIMITED` | Per-IP rate limit exceeded | Back off. The SDK already retries with exponential backoff |
+| 429 | `RATE_LIMITED` | More than 100 requests in a minute from one IP address | Back off. The SDK already retries with exponential backoff |
+| 451 | `COUNTRY_RESTRICTED` | A Forwarder quote or deposit from a country that a campaign on the target restricts. `details` has `country`, `targetChainId` and `targetAddress` | Don't offer the deposit. See [Restricted Countries](/developers/recipes/restricted-countries) |
 | 500 | `INTERNAL_ERROR` | Server-side failure | Retry with backoff; if it persists, tell us |
 | 502 | `INTERNAL_ERROR` | `Claim status is temporarily unavailable`: the API could not read on-chain whether a campaign's claims are still open | Retry with backoff. The SDK already retries 5xx responses |
+| 503 | `INTERNAL_ERROR` | A Forwarder route exists but none can fill right now (`details.routeError` is `UNFILLABLE`) | Try again shortly. The SDK already retries it |
 
 <Warning>
   A 404 from `GET /v1/claims/{campaignId}/{address}` has **three** causes, and two of them are ordinary: the address has no position in that campaign, or no published merkle root covers its rewards yet. Neither is a failure. Catch it and render an accruing state rather than an error.
 
-  The third is different: the endpoint also 404s once the campaign's **claims have closed**, even for a user who has a published, unclaimed leaf. Rendering "rewards accruing" there is wrong and permanent. Claims can only close after the claim deadline (`campaign.endTime` plus the claim window), so a 404 past the deadline means claims are closed, and a 404 before it means accruing. See [Claim Windows](/developers/concepts/claiming#claim-windows).
+  The third is different: the endpoint also 404s once the campaign's **claims have closed**, even for a user who has a published, unclaimed leaf. Rendering "rewards accruing" there is wrong and permanent. Claims can only close after the claim deadline (`campaign.endTime` plus the claim window), so a 404 past the deadline means claims are closed, and a 404 before it means accruing. See [Merkle Roots and Claimability](/developers/glossary#merkle-roots-and-claimability).
 </Warning>
 
 ```ts
@@ -59,14 +61,14 @@ The same applies to `referrals.proof`: it 404s until the campaign has finalized 
 
 | Status | `code` | What it means | What to do |
 | --- | --- | --- | --- |
-| 400 | `SELF_REFERRAL` | The referrer is the referee, one of the referee's proxy wallets, or a wallet of the referee's own Rabbithole account | Continue without a referrer |
+| 400 | `SELF_REFERRAL` | The referrer is the referee, or a wallet of the referee's own Rabbithole account | Continue without a referrer |
 | 401 | `INVALID_SIGNATURE` | The signature is malformed, expired, not from the referee, or from a smart wallet (EIP-1271 is not supported) | Re-sign with a fresh deadline from an EOA |
 | 403 | `WALLET_NOT_LINKED` | The referee's wallet is not linked to a Rabbithole account | Ask the user to link the wallet, then bind again |
 | 409 | `ALREADY_BOUND` | The referee is already bound to a different referrer. Binds are global and permanent | Continue; the existing bind stands |
-| 409 | `REFERRER_NOT_LINKED` | The referrer's wallet (after proxy canonicalization) is not linked to a Rabbithole account | Continue without a referrer; the link is not usable |
+| 409 | `REFERRER_NOT_LINKED` | The referrer's wallet is not linked to a Rabbithole account | Continue without a referrer; the link is not usable |
 | 409 | `CYCLIC_REFERRAL` | The referrer is already referred by the referee, directly or through a chain of binds | Continue without a referrer |
 
-Re-submitting the exact same bind is **not** an error: it resolves with `created: false`. None of these codes should block a deposit. See [Add Referrals](/developers/guides/referrals#handle-rejections) for a worked handler.
+Re-submitting the exact same bind is **not** an error: it resolves with `created: false`. None of these codes should block a deposit. See [Referrals](/developers/recipes/referrals#errors) for a worked handler.
 
 <Note>
   The error-code set grows additively. Two more bind codes exist that the SDK never triggers: `REFERRER_NOT_FOUND` (404) when a raw REST bind sends a `referrerUsername` no account has claimed, and `INVALID_SESSION` (401) for Rabbithole's own session-authenticated binds. Treat any code you do not recognise as a generic error.
@@ -136,10 +138,10 @@ Once a claim transaction is submitted, failures come from the TBI Manager contra
 ## Keep Exploring
 
 <CardGroup cols={2}>
-  <Card title="Data Conventions" href="/developers/concepts/data-conventions">
-    Wire formats, pagination, caching, and rate limits.
+  <Card title="Glossary" href="/developers/glossary#errors">
+    Every error code, with the units and terms the SDK uses.
   </Card>
-  <Card title="Claim Rewards" href="/developers/guides/claim-rewards">
+  <Card title="Claim Rewards" href="/developers/recipes/claim-rewards">
     The claim flow end to end, including simulating before you sign.
   </Card>
 </CardGroup>

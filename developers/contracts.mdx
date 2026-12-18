@@ -15,11 +15,7 @@ Claims settle on-chain against the **TBI Manager**. This page covers what you ne
 
 The Manager and the Forwarder are both deployed via `CREATE2`, so **the address is identical on every chain** they support. One constant works everywhere: the SDK exports them as `TBI_MANAGER_ADDRESS` and reads the Forwarder address off each target.
 
-Campaigns currently pay rewards on **Arbitrum (42161)**, **Base (8453)**, and **Worldchain (480)**. Positions can be tracked on other chains (Ethereum, Optimism, and Polygon all appear as event chains today), and a campaign can index activity on one chain while paying on another. See [Campaigns, IDs, and Chains](/developers/concepts/campaigns#event-chain-versus-reward-chain).
-
-<Note>
-  The reward chains above are the ones with live campaigns today, not a closed list. Confirm current coverage with the Rabbithole team before you hardcode it.
-</Note>
+A campaign pays rewards on its **reward chain** (`campaign.id.chainId`) and can track positions on another, its **event chain** (`campaign.target.chainId`). The chains with live campaigns change as campaigns start and end, so read them from `tbi.campaigns.list` rather than hardcoding a list. See [Campaigns and IDs](/developers/concepts#campaigns-and-ids).
 
 ## The Claim Function
 
@@ -47,6 +43,8 @@ const proof = await tbi.claims.get(id, address);
 const { to, data, value } = tbi.encodeClaim({ id: proof.id, proof });
 ```
 
+Calldata from the SDK and the API ends with an ERC-8021 attribution suffix after the arguments. The contract ignores those bytes, so send the calldata as it comes. See [Attribution](/developers/recipes/attribution).
+
 ## Revert Selectors
 
 | Selector | Error | Cause |
@@ -57,6 +55,7 @@ const { to, data, value } = tbi.encodeClaim({ id: proof.id, proof });
 | `0x653f0b39` | `PartialWithdrawal()` | Not a claim error: a creator withdrawal asked for less than the full withdrawable amount. Withdrawals are all-or-nothing |
 | `0xf4d678b8` | `InsufficientBalance()` | The campaign contract does not hold enough reward token |
 | `0xe07f7ab3` | `CampaignNotFinalized()` | The campaign has not reached a state where this claim is permitted |
+| `0x33f44d61` | `CampaignNotStarted()` | The campaign hasn't started, so nothing is claimable yet |
 
 Catching a revert before the user signs costs one `eth_call`:
 
@@ -76,29 +75,52 @@ const { to, data, value } = tbi.encodeClaimAll({ proofs });
 
 ## Reading Claim State On-Chain
 
-The API is served from short caches and can trail the chain by a few minutes right after a claim. When you need the authoritative answer immediately, for example to decide whether to re-enable a claim button, read it from the chain instead: fetch the campaign contract from the Manager, then read how much that address has claimed.
+The API counts a claim only once it has indexed the claim transaction, so right after a claim it still reports the amount as claimable. When you need the answer straight away, for example to decide whether to re-enable a claim button, read it from the reward chain: get the campaign contract from the Manager, then read how much the address has claimed.
 
-<Note>
-  The exact ABI fragments for this lookup are not published yet. Until they are, the simpler fix is to mark the campaign claimed client-side once you have a transaction receipt. See [Claim Rewards](/developers/guides/claim-rewards#after-the-claim).
-</Note>
+```ts
+import { TBI_MANAGER_ADDRESS } from "@boostxyz/tbi-sdk";
+import { parseAbi } from "viem";
+
+const managerAbi = parseAbi(["function getCampaign(uint256 campaignId) view returns (address)"]);
+const campaignAbi = parseAbi(["function claimed(address user) view returns (uint256)"]);
+
+// publicClient is on the reward chain, id.chainId.
+const campaignContract = await publicClient.readContract({
+  address: TBI_MANAGER_ADDRESS,
+  abi: managerAbi,
+  functionName: "getCampaign",
+  args: [BigInt(id.campaignIndex)],
+});
+const claimedSoFar = await publicClient.readContract({
+  address: campaignContract,
+  abi: campaignAbi,
+  functionName: "claimed",
+  args: [address],
+});
+// The total paid to `address` so far, in raw reward-token units. A claim pays
+// the proof's cumulativeAmount minus this.
+```
+
+[Claim Rewards](/developers/recipes/claim-rewards#3-after-the-claim-lands) covers the same wait from the API's side.
 
 ## Referral Claims
 
-Referral payouts settle through the same Manager, on a separate function. Each referral campaign has its own **ReferralDistributor** contract on the reward chain that holds the referral pool; the Manager forwards claims to it, and the distributor rejects calls from anyone else.
+Referral payouts settle through the same Manager, on a separate function. A campaign can fund several referral pools, each in its own token, and each pool is its own **ReferralDistributor** contract on the reward chain; the Manager forwards claims to the pool's distributor, and the distributor rejects calls from anyone else.
 
 ```solidity
 function claimReferral(
     uint256 campaignId, // the bare index, as with claim
+    uint256 poolIndex,  // which of the campaign's referral pools
     address referrer,   // paid here, independent of msg.sender
     uint256 amount,     // the full one-shot payout, verbatim from the API
     bytes32[] proof
 ) external;
 ```
 
-Selector `0x24c0390e`. `amount` is not cumulative: each referrer claims exactly once per campaign. Like `claim`, it is permissionless and always pays the `referrer` argument.
+Selector `0xd15a44bc`. `amount` is not cumulative: each referrer claims exactly once per pool. Like `claim`, it is permissionless and always pays the `referrer` argument.
 
 ```ts
-const proof = await tbi.referrals.proof(id, referrer);
+const proof = await tbi.referrals.proof(id, referrer, { poolIndex: 0 });
 const { to, data, value } = tbi.referrals.encodeClaim({ proof }); // to = the TBI Manager
 ```
 
@@ -106,9 +128,9 @@ const { to, data, value } = tbi.referrals.encodeClaim({ proof }); // to = the TB
 
 | Selector | Error | Cause |
 | --- | --- | --- |
-| `0x406d3f2a` | `NoReferralDistributor()` | The campaign was created without a referral pool. Raised by the Manager |
+| `0x406d3f2a` | `NoReferralDistributor()` | The campaign has no referral pool at that `poolIndex`. Raised by the Manager |
 | `0xf0f25a33` | `ClaimWindowClosed()` | The referral root is not published yet, or the claim window has passed |
-| `0x646cf558` | `AlreadyClaimed()` | This referrer has already claimed the payout for this campaign |
+| `0x646cf558` | `AlreadyClaimed()` | This referrer has already claimed the payout from this pool |
 | `0x969bf728` | `NothingToClaim()` | `amount` is zero |
 | `0x09bde339` | `InvalidProof()` | The leaf is not in the published root. Usually a hand-edited amount or the wrong campaign |
 | `0xdada80d3` | `ClaimExceedsCommitment()` | The claim would exceed what the published root commits. Should not happen with an API proof |
@@ -116,7 +138,7 @@ const { to, data, value } = tbi.referrals.encodeClaim({ proof }); // to = the TB
 
 ### Reading Referral Claim State
 
-`proof.distributorAddress` is the campaign's distributor. Two public views on it answer the questions a claim button needs, straight from the chain:
+`proof.distributorAddress` is the pool's distributor. Two public views on it answer the questions a claim button needs, straight from the chain:
 
 ```ts
 import { parseAbi } from "viem";
@@ -134,24 +156,24 @@ const alreadyClaimed = await publicClient.readContract({
 });
 ```
 
-The Manager's `referralDistributors(uint256 campaignId)` view returns the distributor address when you do not have a proof yet. It returns the zero address for campaigns without a referral pool.
+When you don't have a proof yet, the Manager's `getReferralDistributor(uint256 campaignId, uint256 poolIndex)` view returns the pool's distributor, or the zero address when the campaign has no pool at that index.
 
 ## Gas
 
 A claim with a five-node merkle proof measured **132,443 gas**. Proof length grows with the number of participants in the campaign, so treat that as a reference point rather than a fixed cost.
 
-Because `claim` pays the `user` argument, you can submit claims through your own relayer and cover the gas without ever holding user rewards. [Claim Rewards](/developers/guides/claim-rewards#sponsor-gas) has the worked example.
+Because `claim` pays the `user` argument, you can submit claims through your own relayer and cover the gas without ever holding user rewards. [Sponsored Claims](/developers/recipes/sponsored-claims) has the worked example.
 
 ## Keep Exploring
 
 <CardGroup cols={3}>
-  <Card title="Claim Rewards" href="/developers/guides/claim-rewards">
+  <Card title="Claim Rewards" href="/developers/recipes/claim-rewards">
     The full claim flow, from proof to receipt.
   </Card>
-  <Card title="How Claiming Works" href="/developers/concepts/claiming">
+  <Card title="Claiming" href="/developers/concepts#claiming">
     Merkle roots, cumulative amounts, and what claimable really means.
   </Card>
-  <Card title="Add Referrals" href="/developers/guides/referrals">
+  <Card title="Referrals" href="/developers/recipes/referrals">
     Binding, earnings, and the one-shot referral claim.
   </Card>
 </CardGroup>
