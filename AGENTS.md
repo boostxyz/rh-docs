@@ -7,7 +7,9 @@ This is the Mintlify documentation site for Rabbithole (app.rabbithole.gg) and t
 - `docs.json` — site config and navigation. Four tabs: **Rabbithole** (end users), **Campaigns** (protocols running a campaign), **Developers** (SDK and integration guides), **API Reference** (generated from the live OpenAPI spec at `https://api-tbi.boost.xyz/v1/openapi.json`; do not hand-write endpoint pages).
 - `rabbithole/` — user-facing pages about the app: earning, tiers, raffle, referrals, FAQ.
 - `campaigns/` — the product concepts (reward model, lifecycle, modes, activation), pricing, partner referrals, launch process, glossary.
-- `developers/` — quickstart, examples (complete React + wagmi components, one per partner use case), concepts, guides (endpoint-level, curl + TypeScript), SDK, contracts, errors. Examples link down to the guide that explains their endpoints; do not duplicate endpoint detail in an example.
+- `developers/` — the Developers tab. `quickstart`, `concepts`, `glossary` and everything in `developers/recipes/` are generated from the SDK's docs (see [SDK Docs](#sdk-docs-generated-pages)). `overview`, `contracts`, `errors` and `mcp/` are written here.
+- `build-with-ai.mdx` — Building With AI, in the Rabbithole tab's Start Here group: the agent prompt and every way to give an agent these docs.
+- `snippets/agent-prompt.mdx` — the coding-agent setup prompt, shown on the home page, Building With AI, and the Developer Overview. It names the Quickstart, Glossary and Recipes overview pages and each recipe's "Check It Worked" section, so update it if those change in the SDK's docs.
 - `images/rabbithole/` — app screenshots. `logo/` — wordmark (light/dark) and glyph.
 - `.claude/preview-open-questions.md` — unresolved review flags inherited from the draft developer pages. Resolve or remove before publishing the page they belong to.
 
@@ -46,6 +48,25 @@ Interactive pieces ported from the landing site live in `snippets/*.mdx` and are
 - Hooks (`useState`, `useEffect`, `useRef`) are injected. No imports, no npm packages, no `useLayoutEffect` or `useId`.
 - Import into a page with `import { X } from "/snippets/x.mdx"` directly under the frontmatter.
 - The local CLI must be current: `pnpm add -g mint@latest --config.node-linker=hoisted && mint update`. The hoisted flag is required with pnpm 11: `@mintlify/link-rot` imports `react` without declaring it, so the default isolated layout crashes on launch with `ERR_MODULE_NOT_FOUND`. Kill dev servers by PID; `mint dev` restarts otherwise stack on new ports.
+
+## SDK Docs (Generated Pages)
+
+The quickstart, concepts, glossary and recipes come from the docs `@boostxyz/tbi-sdk` ships in its npm package (written in the internal backend repo, `packages/sdk/docs`). Never edit those pages here: change the SDK's docs and release the SDK.
+
+`.github/workflows/sync-sdk-docs.yml` publishes them: once a day (06:17 UTC, or by hand from the Actions tab) it syncs from the latest npm release, runs `mint broken-links`, and pushes any change to `main`, which deploys the site. A failed sync or link check pushes nothing and fails the run. To sync by hand:
+
+```bash
+node scripts/sync-sdk-docs.mjs 0.5.3                       # a release from npm
+node scripts/sync-sdk-docs.mjs ../time-based-incentives-backend/packages/sdk   # preview an unpublished checkout
+```
+
+- The site follows npm releases, not the SDK's `main`, so it matches what partners install. Each generated page names the package version it came from.
+- It writes `developers/quickstart.mdx`, `developers/concepts.mdx`, `developers/glossary.mdx` and every page in `developers/recipes/` (deleting the folder first, so a removed recipe disappears). The recipes index becomes `developers/recipes/overview`.
+- It turns each page's title into frontmatter (and its one-sentence opening into the description), rewrites links between the docs to site paths, escapes `{`, `}` and `<` in prose, and keeps links into the package's `docs/reference/` as plain text, since the API reference isn't on this site.
+- It sets the Recipes group in `docs.json` to the order of the SDK's recipes index, so a new recipe needs no change here. The quickstart, concepts and glossary must stay in the Developers navigation; it fails without them.
+- It fails, writing nothing, on a heading with an apostrophe: Mintlify keeps it, as a curly quote, in the heading's anchor, so links to it break.
+- The SDK's docs follow this site's terminology (Rabbithole in prose) and Title Case headings; that rule lives in the SDK's `CLAUDE.md`.
+- Don't add a custom `llms.txt` or `llms-full.txt`: Mintlify generates both for the whole site, and a custom file would replace them for every tab.
 
 ## Validation
 

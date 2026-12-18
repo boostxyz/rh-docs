@@ -1,0 +1,48 @@
+name: Sync SDK docs
+
+# Publishes the docs @boostxyz/tbi-sdk ships (quickstart, concepts, glossary,
+# recipes) from its latest npm release. A push to main deploys the site, so a
+# new SDK release reaches docs.rabbithole.gg within a day. Nothing is pushed
+# when the sync or the link check fails.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-sdk-docs
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Sync from the latest release
+        id: sync
+        run: |
+          version=$(npm view @boostxyz/tbi-sdk version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          node scripts/sync-sdk-docs.mjs "$version"
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check links
+        if: steps.sync.outputs.changed == 'true'
+        run: npx --yes mint@4.3.192 broken-links
+      - name: Publish
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.sync.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs.json developers
+          git commit -m "Sync SDK docs from @boostxyz/tbi-sdk@$VERSION"
+          git push
