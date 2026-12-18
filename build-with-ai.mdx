@@ -1,0 +1,45 @@
+---
+title: "Building With AI"
+description: "Have a coding agent build your Rabbithole integration from these docs"
+icon: "sparkles"
+---
+
+import AgentPrompt from "/snippets/agent-prompt.mdx";
+
+These docs are written so a coding agent can build a Rabbithole integration from them alone. Every feature has a recipe with complete code, every error and what to do about it, and the units of every value.
+
+## Start With the Prompt
+
+Copy this into Claude Code, Cursor, Codex, or another coding agent, in the project you want to integrate. The agent reads these docs, installs `@boostxyz/tbi-sdk`, asks which features you want, and builds each one from its recipe.
+
+<AgentPrompt />
+
+## Give Your Agent the Docs
+
+- **`llms.txt`:** [`docs.rabbithole.gg/llms.txt`](https://docs.rabbithole.gg/llms.txt) lists every page with a one-line summary, and [`docs.rabbithole.gg/llms-full.txt`](https://docs.rabbithole.gg/llms-full.txt) has every page in one file.
+- **Any page as Markdown:** add `.md` to a page's URL, or use **Copy page** at the top of the page.
+- **Docs MCP server:** `https://docs.rabbithole.gg/mcp` lets an agent search and read these docs. In Claude Code:
+
+  ```bash
+  claude mcp add --transport http rabbithole-docs https://docs.rabbithole.gg/mcp
+  ```
+
+- **In the SDK package:** once installed, the quickstart, concepts, glossary, and recipes are in `node_modules/@boostxyz/tbi-sdk/docs/`, matching the installed version, with the full API reference in `docs/reference/`.
+
+## Let an Agent Act for a Wallet
+
+The docs above help an agent write code. To let an agent find campaigns, read a wallet's rewards, and build deposit, withdraw, and claim transactions for the wallet to sign, connect it to the [Rabbithole MCP Server](/developers/mcp/overview).
+
+## Keep Exploring
+
+<CardGroup cols={3}>
+  <Card title="Developer Overview" icon="code" href="/developers/overview">
+    What you can build, and what you need first.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/developers/quickstart">
+    Find a campaign, show what a wallet earned, and claim it.
+  </Card>
+  <Card title="Recipes" icon="book" href="/developers/recipes/overview">
+    One page per feature, with complete code.
+  </Card>
+</CardGroup>

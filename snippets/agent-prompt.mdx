@@ -1,0 +1,11 @@
+<Prompt className="rh-agent-prompt" description="**Building with a coding agent?** Copy this prompt into Claude Code, Cursor, or Codex to set up the SDK in your project." actions={["copy", "cursor"]}>
+Help me add Rabbithole campaigns to this app with the `@boostxyz/tbi-sdk` TypeScript SDK.
+
+1. Read `https://docs.rabbithole.gg/llms.txt`, then the Developers pages it lists, starting with the Quickstart, the Glossary, and the Recipes overview. If you can connect MCP servers, `https://docs.rabbithole.gg/mcp` searches these docs.
+2. Install `@boostxyz/tbi-sdk` and `viem` with this project's package manager. The installed package has the same pages, matching its version, and the full API reference, under `node_modules/@boostxyz/tbi-sdk/docs/`.
+3. Before writing code, ask me which features I want, the budget account or vault addresses to scope the client to, and my refId if the Rabbithole team has issued one.
+4. Build each feature from its recipe: use its code, handle every error it lists, and keep amounts as `bigint` in the units it gives. Read the Glossary before showing any amount, since several fields named `claimable` mean different things.
+5. Check each feature with its recipe's "Check It Worked" section.
+
+Use the production API, the SDK's default. If something isn't in the docs, ask me rather than guessing a method or field.
+</Prompt>
